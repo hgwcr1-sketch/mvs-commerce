@@ -119,6 +119,34 @@ class FacturaencrInvoiceMapperTest extends TestCase
         $this->assertSame('Juan Pérez', $receptor['nombre']);
     }
 
+    public function test_receptor_identification_is_normalized_only_for_provider_payload(): void
+    {
+        [$company, $customer, $sale] = $this->prepareData();
+        $item = $this->createItem($sale);
+        $mapper = new FacturaencrInvoiceMapper;
+
+        $customer->identification_type = '02';
+        $customer->identification = '3-101-041591';
+        $customer->save();
+        $payload = $mapper->map($sale, [$item], $customer, $company);
+        $this->assertSame('02', $payload['receptor']['tipoIdentificacion']);
+        $this->assertSame('3101041591', $payload['receptor']['numeroIdentificacion']);
+        $this->assertSame('3-101-041591', $customer->fresh()->identification);
+
+        $customer->identification = "3 101 041591";
+        $customer->save();
+        $this->assertSame('3101041591', $mapper->map($sale, [$item], $customer, $company)['receptor']['numeroIdentificacion']);
+
+        $customer->identification = '3101041591';
+        $customer->save();
+        $this->assertSame('3101041591', $mapper->map($sale, [$item], $customer, $company)['receptor']['numeroIdentificacion']);
+
+        $customer->identification_type = '05';
+        $customer->identification = 'AB-123 45';
+        $customer->save();
+        $this->assertSame('AB-123 45', $mapper->map($sale, [$item], $customer, $company)['receptor']['numeroIdentificacion']);
+    }
+
     public function test_multiple_lines(): void
     {
         [$company, $customer, $sale] = $this->prepareData();
