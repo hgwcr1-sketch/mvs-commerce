@@ -178,8 +178,8 @@ const dormir = (ms) => new Promise((r) => setTimeout(r, ms));
 
     const ocultos = dom1._elementos.taxpayer_activities_inputs.children;
     assert.deepEqual(ocultos.map((i) => i.name), [
-        'taxpayer_activities[][code]', 'taxpayer_activities[][description]',
-        'taxpayer_activities[][code]', 'taxpayer_activities[][description]',
+        'taxpayer_activities[0][code]', 'taxpayer_activities[0][description]',
+        'taxpayer_activities[1][code]', 'taxpayer_activities[1][description]',
     ], 'Los inputs ocultos enviados al guardar son incorrectos');
     assert.deepEqual(ocultos.map((i) => i.value), [
         '960113', 'Actividades de contratado de servicios', '461010', 'Venta al por menor',

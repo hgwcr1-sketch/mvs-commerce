@@ -318,16 +318,16 @@ function syncTaxpayerActivityInputs() {
 
     if (!list) return;
 
-    list.querySelectorAll('input[type="checkbox"]:checked').forEach((checkbox) => {
+    list.querySelectorAll('input[type="checkbox"]:checked').forEach((checkbox, index) => {
         const code = document.createElement('input');
         code.type = 'hidden';
-        code.name = 'taxpayer_activities[][code]';
+        code.name = `taxpayer_activities[${index}][code]`;
         code.value = checkbox.dataset.code || '';
         container.appendChild(code);
 
         const description = document.createElement('input');
         description.type = 'hidden';
-        description.name = 'taxpayer_activities[][description]';
+        description.name = `taxpayer_activities[${index}][description]`;
         description.value = checkbox.dataset.description || '';
         container.appendChild(description);
     });
