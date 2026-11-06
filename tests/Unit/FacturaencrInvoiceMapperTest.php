@@ -126,9 +126,9 @@ class FacturaencrInvoiceMapperTest extends TestCase
         $mapper = new FacturaencrInvoiceMapper;
 
         foreach ([
-            ['01', '3-101-041591', '3101041591'],
-            ['01', ' 3101041591 ', '3101041591'],
-            ['01', '3101041591', '3101041591'],
+            ['02', '3-101-041591', '3101041591'],
+            ['02', ' 3 - 101 - 041591 ', '3101041591'],
+            ['02', '3101041591', '3101041591'],
             ['05', 'ABC-123', 'ABC-123'],
         ] as [$type, $identification, $expected]) {
             $customer = Customer::create([
@@ -143,6 +143,7 @@ class FacturaencrInvoiceMapperTest extends TestCase
 
             $this->assertSame($type, $payload['receptor']['tipoIdentificacion']);
             $this->assertSame($expected, $payload['receptor']['numeroIdentificacion']);
+            $this->assertSame($identification, $customer->identification);
         }
     }
 
