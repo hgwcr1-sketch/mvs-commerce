@@ -936,7 +936,9 @@ class FacturaencrInvoiceMapperTest extends TestCase
         $line = $payload['detalle'][0];
 
         $this->assertSame(500.0, $line['precioUnitario'], 'precioUnitario debe ser el precio real de la línea');
-        $this->assertSame(100.0, $line['descuento']);
+        $this->assertSame([
+            ['montoDescuento' => 100.0, 'codigoDescuento' => '07'],
+        ], $line['descuento']);
 
         $base = bcsub(bcmul('500.0000', '2.0000', 4), '100.0000', 4);
         $this->assertSame('900.0000', $base, 'BCMath: cantidad x precio - descuento = base');

@@ -35,6 +35,7 @@ class FacturaencrInvoiceMapper
     public function __construct(
         private readonly FiscalTaxService $fiscalTaxService = new FiscalTaxService(),
         private readonly ?string $environment = null,
+        private readonly FacturaencrDiscountMapper $discountMapper = new FacturaencrDiscountMapper(),
     ) {
     }
 
@@ -348,8 +349,9 @@ class FacturaencrInvoiceMapper
             ];
 
             $discount = $this->money($item->discount_total);
-            if (bccomp($discount, '0', 4) > 0) {
-                $line['descuento'] = (float) $discount;
+            $discountPayload = $this->discountMapper->map($discount);
+            if ($discountPayload !== []) {
+                $line['descuento'] = $discountPayload;
             }
 
             $line['impuesto'] = $this->taxesFor($item, $documentType);
