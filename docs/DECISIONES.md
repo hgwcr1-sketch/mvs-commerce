@@ -2,6 +2,14 @@
 
 Este documento registra decisiones importantes que no deben ser revertidas por un agente sin revisar primero el contexto y obtener autorización cuando corresponda.
 
+## POS — impresión silenciosa usa el diseño moderno único (2026-10-09)
+
+La impresión automática MVS Print y la reimpresión manual deben mostrar el MISMO recibo: `resources/views/pos/receipt.blade.php` es la fuente visual única. `MvsPrintTicketController` ahora expone, junto al `payload` ESC/POS legacy (reservado como compatibilidad), el campo `html` con ese diseño renderizado en modo silencioso (`embed=true`, `autoPrint=false`, `pdfMode=false`), más `format` (`58mm`/`80mm`), `paper_width`, `open_drawer`, `auto_cut` y `drawer_command`. El QR fiscal y de fidelidad ya viajan como SVG data-URI embebido, por lo que el HTML es autocontenido.
+
+`qz.js` imprime ese `html` vía QZ Tray con `type:'html'` + `rasterize:true`; el ancho 58/80 mm lo gobierna el CSS del recibo y la altura se mide del HTML renderizado (`measureHtmlHeight`). La apertura de cajón se emite como ESC/POS crudo ANTES y el corte (GS V B 0) DESPUÉS del recibo, preservando cajón, QR, estado fiscal accepted/pending y fidelización sin depender del layout antiguo. Si QZ no devuelve `html`, se conserva el transporte ESC/POS previo como fallback.
+
+NO crear un tercer diseño de ticket ni duplicar la plantilla. Riesgo conocido: requiere QZ Tray con soporte de impresión HTML y validación física en impresoras 58/80 mm (ancho, corte y cajón) antes de producir. Alcance: solo la venta POS; los comprobantes de apartado/abono mantienen su transporte ESC/POS actual.
+
 ## MVS Print — producción desplegada (2026-09-16)
 
 Deploy a producción `192.81.208.39` (`/var/www/mvscommerce`) via fast-forward SSH (`mvsadmin`). Commits desplegados: `4d3ab7b` (PurchaseExcelImport), `05e228b` (QZ 2.2.6 fix), `c05c444` (merge). Servidor: Ubuntu 24.04 LTS / DigitalOcean. Instalador `MVS-Print-Setup.exe` (102,632,513 bytes, SHA256 `57E2644F...`) subido a `storage/app/mvs-print/` con symlink público. Variables de entorno `MVS_PRINT_DOWNLOAD_URL`, `MVS_PRINT_VERSION`, `MVS_PRINT_SHA256` configuradas. Config cache regenerada. QZ 2.2.6 embebido en wrapper NSIS. Prueba física pendiente en Liberia. NO revertir este deploy sin autorización explícita.

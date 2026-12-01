@@ -294,7 +294,7 @@
                         </p>
                         <div x-show="selectedCustomer" class="mt-1 flex flex-wrap items-center gap-2 text-xs">
                             <span x-show="selectedCustomer && (selectedCustomer.phone || selectedCustomer.mobile)" class="text-slate-500">
-                                Teléfono: <span x-text="selectedCustomer.phone || selectedCustomer.mobile" class="font-semibold text-slate-800"></span>
+                                Teléfono: <span x-text="selectedCustomer?.phone || selectedCustomer?.mobile" class="font-semibold text-slate-800"></span>
                             </span>
                             <span x-show="selectedCustomer && !selectedCustomer.phone && !selectedCustomer.mobile" class="text-slate-500">
                                 Sin teléfono ·
