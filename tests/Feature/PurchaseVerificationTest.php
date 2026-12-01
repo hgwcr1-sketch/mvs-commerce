@@ -16,6 +16,7 @@ use App\Models\Supplier;
 use App\Models\Unit;
 use App\Models\User;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 
 class PurchaseVerificationTest extends TestCase
@@ -127,21 +128,57 @@ class PurchaseVerificationTest extends TestCase
         $this->asContext($reviewer, $company, $branch)->get(route('purchase-verifications.index'))->assertDontSee('Verificaciones pendientes: 1');
     }
 
-    public function test_closed_conform_receipt_prepares_only_enabled_labels_using_received_quantities(): void
+    #[DataProvider('labelFormats')]
+    public function test_closed_conform_receipt_prepares_only_enabled_labels_using_received_quantities(array $format, string $size, string $pageRule): void
     {
         [$company, $branch] = $this->context();
         $assigner = $this->user($company, $branch, ['compras.recepcion.asignar']);
         $reviewer = $this->user($company, $branch, ['compras.recepcion.verificar', 'productos.etiquetas.imprimir']);
-        $enabled = $this->product($company, ['name' => 'Etiquetable', 'barcode' => 'ABC-1', 'prints_label' => true]);
+        $longName = 'Etiquetable con un nombre largo que debe aparecer completo en la etiqueta';
+        $enabled = $this->product($company, ['name' => $longName, 'barcode' => 'ABC-1', 'prints_label' => true]);
+        $another = $this->product($company, ['name' => 'Segundo producto recibido', 'barcode' => 'ABC-2', 'prints_label' => true]);
         $disabled = $this->product($company, ['name' => 'Sin etiqueta', 'prints_label' => false]);
-        BranchLabelSetting::create(['company_id' => $company->id, 'branch_id' => $branch->id, 'print_destinations' => ['cashier'], 'default_template' => 'name_price_barcode', 'default_size' => '50x30']);
-        $verification = $this->assigned($company, $branch, $assigner, $reviewer, [[$enabled, 2], [$disabled, 4]]);
+        BranchLabelSetting::create($format + ['company_id' => $company->id, 'branch_id' => $branch->id, 'print_destinations' => ['cashier']]);
+        $verification = $this->assigned($company, $branch, $assigner, $reviewer, [[$enabled, 2], [$another, 3], [$disabled, 4]]);
         $lines = $verification->items->keyBy('product_id');
         $this->asContext($reviewer, $company, $branch)->put(route('purchase-verifications.verify', $verification), ['lines' => [
-            $lines[$enabled->id]->id => ['received_quantity' => 2, 'confirmed' => 1], $lines[$disabled->id]->id => ['received_quantity' => 4, 'confirmed' => 1],
-        ]]);
-        $this->asContext($reviewer, $company, $branch)->post(route('purchase-verifications.labels', $verification))
-            ->assertOk()->assertSee('2 etiquetas')->assertSee('Etiquetable')->assertDontSee('Sin etiqueta')->assertSee('Destino: Cajero');
+            $lines[$enabled->id]->id => ['received_quantity' => 2, 'confirmed' => 1],
+            $lines[$another->id]->id => ['received_quantity' => 3, 'confirmed' => 1],
+            $lines[$disabled->id]->id => ['received_quantity' => 4, 'confirmed' => 1],
+        ]])->assertRedirect()->assertSessionHasNoErrors();
+        $response = $this->asContext($reviewer, $company, $branch)->post(route('purchase-verifications.labels', $verification));
+        $response->assertOk()->assertViewIs('labels.preview')->assertSee(str_replace('x', ' × ', $size).' mm')
+            ->assertSee('5 etiquetas')->assertSee($pageRule)->assertSee('ABC-1')->assertSee('ABC-2')
+            ->assertDontSee('Sin etiqueta')->assertSee('Destino: Cajero');
+        $this->assertSame(2, substr_count($response->getContent(), '<span>'.$longName.'</span>'));
+        $this->assertSame(3, substr_count($response->getContent(), '<span>Segundo producto recibido</span>'));
+
+        $center = $this->asContext($reviewer, $company, $branch)->post(route('labels.preview'), [
+            'products' => [$enabled->id, $another->id],
+            'quantities' => [$enabled->id => 2, $another->id => 3],
+            'template' => 'name_price_barcode',
+            'size' => $format['default_size'] ?? BranchLabelSetting::DEFAULT_SIZE,
+        ])->assertOk();
+
+        $purchaseUrl = route('purchase-verifications.show', $verification, false);
+        $centerUrl = route('labels.index', [], false);
+        $response->assertSee('href="'.$purchaseUrl.'">Regresar</a>', false);
+        $center->assertSee('href="'.$centerUrl.'">Regresar</a>', false);
+
+        $expected = str_replace('href="'.$purchaseUrl.'">Regresar', 'href="[origen]">Regresar', $response->getContent());
+        $actual = str_replace('href="'.$centerUrl.'">Regresar', 'href="[origen]">Regresar', $center->getContent());
+        $this->assertSame($expected, $actual);
+    }
+
+    public static function labelFormats(): array
+    {
+        return [
+            'A4' => [['default_print_mode' => 'a4', 'default_size' => '50x30'], '50x30', '@page { size: A4; margin: 5mm }'],
+            'térmica predeterminada' => [['default_print_mode' => 'thermal'], '42x30', '@page { size: 42mm 30mm; margin: 0 }'],
+            'térmica personalizada' => [[
+                'default_print_mode' => 'thermal', 'use_custom_size' => true, 'custom_width' => 42, 'custom_height' => 28,
+            ], '42x28', '@page { size: 42mm 28mm; margin: 0 }'],
+        ];
     }
 
     public function test_mobile_review_exposes_expected_received_observation_and_responsive_contract(): void

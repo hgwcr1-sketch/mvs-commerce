@@ -486,7 +486,7 @@ class GlobalSearchAutocompleteTest extends TestCase
 
         $this->assertStringContainsString('id="label-search"', $html);
         $this->assertStringContainsString('id="label-search-results"', $html);
-        $this->assertStringContainsString(route('productos.search'), $html);
+        $this->assertStringContainsString('`'.route('productos.search', [], false).'?q=', $html);
     }
 
     // ========================================================

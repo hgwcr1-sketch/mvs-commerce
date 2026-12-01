@@ -3,8 +3,8 @@
 @php
 $defaultPrintMode = $setting->default_print_mode ?? 'a4';
 $useCustom = $setting->use_custom_size ?? false;
-$customWidth = $setting->custom_width ?? 50;
-$customHeight = $setting->custom_height ?? 30;
+$customWidth = $setting->custom_width ?? \App\Models\BranchLabelSetting::DEFAULT_WIDTH;
+$customHeight = $setting->custom_height ?? \App\Models\BranchLabelSetting::DEFAULT_HEIGHT;
 @endphp
 
 @section('content')
@@ -27,7 +27,7 @@ $customHeight = $setting->custom_height ?? 30;
                 <label class="flex min-h-11 items-center gap-2"><input type="checkbox" name="print_destinations[]" value="administrator" @checked(in_array('administrator', $setting->print_destinations ?? []))> Administrador</label>
             </fieldset>
             <label><span class="form-label">Plantilla predeterminada</span><select name="default_template" class="form-input w-full">@foreach($templates as $key=>$label)<option value="{{ $key }}" @selected($setting->default_template===$key)>{{ $label }}</option>@endforeach</select></label>
-            <label><span class="form-label">Tamaño predeterminado (A4)</span><select name="default_size" class="form-input w-full">@foreach($sizes as $key=>$label)<option value="{{ $key }}" @selected($setting->default_size===$key)>{{ $label }}</option>@endforeach</select></label>
+            <label><span class="form-label">Tamaño predeterminado</span><select name="default_size" class="form-input w-full">@foreach($sizes as $key=>$label)<option value="{{ $key }}" @selected($setting->default_size===$key)>{{ $label }}</option>@endforeach</select></label>
             <label><span class="form-label">Encabezado de plantilla simple</span><input class="form-input w-full" name="custom_heading" maxlength="80" value="{{ $setting->custom_heading }}"></label>
             <label><span class="form-label">Formato de impresión predeterminado</span>
                 <select name="default_print_mode" class="form-input w-full">
@@ -51,7 +51,7 @@ $customHeight = $setting->custom_height ?? 30;
     </details>
     @endcan
 
-    <form method="GET" class="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:grid-cols-2 lg:grid-cols-5">
+    <form id="labelFilters" method="GET" action="{{ route('labels.index', [], false) }}" class="grid gap-3 rounded-2xl border border-slate-200 bg-white p-4 md:grid-cols-2 lg:grid-cols-5">
         <div class="relative lg:col-span-2">
             <input id="label-search" name="search" value="{{ request('search') }}" class="form-input w-full" placeholder="Nombre, código o barcode" autocomplete="off">
             <div id="label-search-results" class="absolute left-0 right-0 top-full z-50 mt-1 hidden max-h-72 overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg"></div>
@@ -73,9 +73,16 @@ $customHeight = $setting->custom_height ?? 30;
             </article>
             @empty <p class="text-sm text-slate-500">No hay productos con estos filtros.</p> @endforelse
         </div>
-        {{ $products->links() }}
-        <form id="labelBatch" method="POST" action="{{ route('labels.preview') }}" class="sticky bottom-20 z-10 grid gap-3 rounded-2xl border border-slate-300 bg-white/95 p-4 shadow-xl backdrop-blur md:bottom-4 md:grid-cols-3">
+        <div id="labelPagination">{{ $products->links() }}</div>
+        <form id="labelBatch" data-storage-key="label-batch:{{ auth()->id() }}:{{ $setting->company_id }}:{{ $setting->branch_id }}" method="POST" action="{{ route('labels.preview', [], false) }}" class="sticky bottom-20 z-10 grid gap-3 rounded-2xl border border-slate-300 bg-white/95 p-4 shadow-xl backdrop-blur md:bottom-4 md:grid-cols-3">
             @csrf
+            <input type="hidden" name="return_to" value="{{ request()->getRequestUri() }}">
+            <div id="labelBatchSummary" hidden class="md:col-span-3">
+                <div class="flex flex-wrap items-center justify-between gap-x-3">
+                    <span id="labelBatchCount" class="text-sm font-medium text-slate-700" aria-live="polite"></span>
+                    <button id="clearLabelBatch" type="button" class="min-h-11 px-2 text-sm font-medium text-slate-700 underline">Limpiar lote</button>
+                </div>
+            </div>
             <select name="template" class="form-input w-full">@foreach($templates as $key=>$label)<option value="{{ $key }}" @selected($setting->default_template===$key)>{{ $label }}</option>@endforeach</select>
             <select name="size" class="form-input w-full">@foreach($sizes as $key=>$label)<option value="{{ $key }}" @selected($setting->default_size===$key)>{{ $label }}</option>@endforeach</select>
             <select name="print_mode" id="printMode" class="form-input w-full">
@@ -100,6 +107,126 @@ $customHeight = $setting->custom_height ?? 30;
         </form>
     </div>
 </div>
+<script>
+(() => {
+    const form = document.getElementById('labelBatch');
+    const filters = document.getElementById('labelFilters');
+    const pagination = document.querySelectorAll('#labelPagination a');
+    const summary = document.getElementById('labelBatchSummary');
+    const count = document.getElementById('labelBatchCount');
+    const storageKey = form.dataset.storageKey;
+    const quantityName = id => `quantities[${id}]`;
+    const rows = [...document.querySelectorAll('input[form="labelBatch"][name="products[]"]')].map(checkbox => ({
+        id: checkbox.value,
+        checkbox,
+        quantity: form.elements.namedItem(quantityName(checkbox.value)),
+    }));
+    let batch = new Map();
+    let useUrlDraft = false;
+
+    function restoreUrlDraft() {
+        const draft = new URLSearchParams(window.location.hash.slice(1)).get(storageKey);
+        const entries = JSON.parse(draft ?? '[]');
+        batch = new Map(entries.filter(([id, item]) => (
+            /^\d+$/.test(id) && typeof item?.selected === 'boolean' && /^[1-9]\d{0,2}$/.test(item.quantity) && Number(item.quantity) <= 500
+        )));
+    }
+
+    function syncUrlDraft() {
+        const draft = batch.size ? JSON.stringify([...batch]) : null;
+        function withDraft(href) {
+            const url = new URL(href, window.location.href);
+            const hash = new URLSearchParams(url.hash.slice(1));
+            if (draft === null) hash.delete(storageKey);
+            else hash.set(storageKey, draft);
+            url.hash = hash.toString();
+            return url;
+        }
+
+        history.replaceState(history.state, '', withDraft(window.location.href));
+        filters.action = withDraft(filters.action).href;
+        pagination.forEach(link => { link.href = withDraft(link.href).href; });
+    }
+
+    function updateSummary() {
+        const selected = [...batch.values()].filter(item => item.selected).length;
+        summary.hidden = batch.size === 0;
+        count.textContent = `${selected} ${selected === 1 ? 'producto seleccionado' : 'productos seleccionados'}`;
+    }
+
+    function restoreRows() {
+        rows.forEach(({ id, checkbox, quantity }) => {
+            checkbox.checked = batch.get(id)?.selected ?? false;
+            quantity.value = batch.get(id)?.quantity ?? quantity.defaultValue;
+        });
+        updateSummary();
+    }
+
+    function loadBatch() {
+        try {
+            useUrlDraft = new URLSearchParams(window.location.hash.slice(1)).has(storageKey);
+            if (useUrlDraft) restoreUrlDraft();
+            else batch = new Map(JSON.parse(sessionStorage.getItem(storageKey) ?? '[]'));
+            if (useUrlDraft) syncUrlDraft();
+        } catch {
+            useUrlDraft = true;
+        }
+        restoreRows();
+    }
+
+    function saveBatch() {
+        if (!useUrlDraft) {
+            try {
+                sessionStorage.setItem(storageKey, JSON.stringify([...batch]));
+            } catch {
+                useUrlDraft = true;
+            }
+        }
+        if (useUrlDraft) syncUrlDraft();
+        updateSummary();
+    }
+
+    rows.forEach(({ id, checkbox, quantity }) => {
+        function updateRow() {
+            const value = quantity.validity.valid ? (quantity.value || quantity.defaultValue) : batch.get(id)?.quantity;
+            const savedQuantity = value ?? quantity.defaultValue;
+            if (checkbox.checked || savedQuantity !== quantity.defaultValue) {
+                batch.set(id, { selected: checkbox.checked, quantity: savedQuantity });
+            } else {
+                batch.delete(id);
+            }
+            saveBatch();
+        }
+
+        checkbox.addEventListener('change', updateRow);
+        quantity.addEventListener('input', updateRow);
+    });
+
+    document.getElementById('clearLabelBatch').addEventListener('click', () => {
+        batch.clear();
+        restoreRows();
+        saveBatch();
+    });
+
+    form.addEventListener('formdata', ({ formData }) => {
+        const { pathname, search, hash } = window.location;
+        formData.set('return_to', pathname + search + hash);
+        formData.delete('products[]');
+        rows.forEach(({ id }) => formData.delete(quantityName(id)));
+        for (const [id, item] of batch) {
+            if (item.selected) {
+                formData.append('products[]', id);
+                formData.set(quantityName(id), item.quantity);
+            }
+        }
+    });
+
+    loadBatch();
+    window.addEventListener('pageshow', event => {
+        if (event.persisted) loadBatch();
+    });
+})();
+</script>
 <script>
 document.addEventListener('DOMContentLoaded', function () {
     const mode = document.getElementById('printMode');
@@ -159,7 +286,7 @@ document.addEventListener('DOMContentLoaded', function () {
         timer = setTimeout(async function () {
             try {
                 const response = await fetch(
-                    `{{ route('productos.search') }}?q=${encodeURIComponent(term)}`,
+                    `{{ route('productos.search', [], false) }}?q=${encodeURIComponent(term)}`,
                     { headers: { 'Accept': 'application/json' } }
                 );
                 if (!response.ok) throw new Error('Error al buscar');
@@ -184,9 +311,11 @@ document.addEventListener('DOMContentLoaded', function () {
                             ${stockLabel}
                         </div>`;
                     item.addEventListener('click', function () {
-                        const params = new URLSearchParams(window.location.search);
-                        params.set('search', product.internal_code);
-                        window.location.href = '{{ route("labels.index") }}?' + params.toString();
+                        const url = new URL(searchInput.form.action);
+                        url.search = window.location.search;
+                        url.searchParams.set('search', product.internal_code);
+                        url.searchParams.delete('page');
+                        window.location.assign(url);
                     });
                     resultsBox.appendChild(item);
                 });

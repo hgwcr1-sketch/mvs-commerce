@@ -10,8 +10,10 @@ use App\Models\PurchaseVerification;
 use App\Services\Labels\Code128Barcode;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\View\View;
 
 class LabelCenterController extends Controller
 {
@@ -24,7 +26,7 @@ class LabelCenterController extends Controller
         'custom_simple' => 'Plantilla configurable simple',
     ];
 
-    public const SIZES = ['32x19' => '32 × 19 mm', '40x25' => '40 × 25 mm', '50x30' => '50 × 30 mm', '60x40' => '60 × 40 mm'];
+    public const SIZES = ['32x19' => '32 × 19 mm', '40x25' => '40 × 25 mm', BranchLabelSetting::DEFAULT_SIZE => '42 × 30 mm', '50x30' => '50 × 30 mm', '60x40' => '60 × 40 mm'];
 
     public const PRINT_MODES = ['a4', 'thermal'];
 
@@ -42,7 +44,7 @@ class LabelCenterController extends Controller
         $companyId = (int) session('active_company_id');
         $branchId = $this->requireBranch();
         if ($branchId instanceof RedirectResponse) {
-            return $branchId;
+            return view('labels.select-branch');
         }
         $likeOperator = DB::connection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
         $query = Product::query()->where('company_id', $companyId)->with(['category:id,name', 'brand:id,name', 'barcodes' => fn ($query) => $query->where('is_active', true)]);
@@ -72,6 +74,10 @@ class LabelCenterController extends Controller
 
     public function updateProduct(Request $request, Product $product)
     {
+        $branchId = $this->requireBranch();
+        if ($branchId instanceof RedirectResponse) {
+            return $branchId;
+        }
         abort_unless((int) $product->company_id === (int) session('active_company_id'), 404);
         $product->update(['prints_label' => $request->boolean('prints_label')]);
         return back()->with('success', 'Preferencia de etiqueta actualizada.');
@@ -96,8 +102,8 @@ class LabelCenterController extends Controller
         ]);
         $data['use_custom_size'] = ($data['use_custom_size'] ?? '0') === '1';
         if (!$data['use_custom_size']) {
-            $data['custom_width'] = 50;
-            $data['custom_height'] = 30;
+            $data['custom_width'] = BranchLabelSetting::DEFAULT_WIDTH;
+            $data['custom_height'] = BranchLabelSetting::DEFAULT_HEIGHT;
         }
         BranchLabelSetting::updateOrCreate(['company_id' => session('active_company_id'), 'branch_id' => $branchId], $data);
         return back()->with('success', 'Configuración de la sucursal actualizada.');
@@ -110,7 +116,7 @@ class LabelCenterController extends Controller
         if ($branchId instanceof RedirectResponse) {
             return $branchId;
         }
-        $setting = BranchLabelSetting::where('company_id', $companyId)->where('branch_id', $branchId)->first();
+        $setting = BranchLabelSetting::firstOrNew(['company_id' => $companyId, 'branch_id' => $branchId], ['print_destinations' => ['administrator']]);
 
         $data = $request->validate([
             'products' => ['required', 'array', 'min:1', 'max:100'],
@@ -123,29 +129,23 @@ class LabelCenterController extends Controller
             'use_custom_size' => ['nullable', 'in:1'],
             'custom_width' => ['nullable', 'integer', 'min:10', 'max:200'],
             'custom_height' => ['nullable', 'integer', 'min:10', 'max:200'],
+            'return_to' => ['nullable', 'string', 'max:32768'],
         ]);
-
-        $printMode = $data['print_mode'] ?? $setting?->default_print_mode ?? 'a4';
-        $size = $data['size'];
-
-        $useCustom = ($data['use_custom_size'] ?? false)
-            || ($printMode === 'thermal' && $setting?->use_custom_size && empty($data['use_custom_size'] ?? null));
-
-        if ($printMode === 'thermal' && $useCustom) {
-            $w = $data['custom_width'] ?? $setting?->custom_width ?? 50;
-            $h = $data['custom_height'] ?? $setting?->custom_height ?? 30;
-            $size = "{$w}x{$h}";
-        }
 
         $products = Product::query()->where('company_id', $companyId)->whereIn('id', $data['products'])->with(['barcodes' => fn ($q) => $q->where('is_active', true)->orderByDesc('is_primary')])->get()->keyBy('id');
         abort_unless($products->count() === count($data['products']), 422);
         $labels = collect($data['products'])->flatMap(function ($id) use ($data, $products, $barcode) {
             $product = $products[$id];
             $quantity = (int) ($data['quantities'][$id] ?? 1);
-            $code = $product->barcode ?: $product->barcodes->first()?->barcode;
-            return collect(range(1, $quantity))->map(fn () => ['product' => $product, 'barcode' => $code, 'barcode_svg' => $barcode->svg($code)]);
+            return $this->productLabels($product, $quantity, $barcode);
         });
-        return view('labels.preview', ['labels' => $labels, 'template' => $data['template'], 'size' => $size, 'printMode' => $printMode, 'setting' => $setting]);
+        $returnUrl = route('labels.index', [], false);
+        $origin = $data['return_to'] ?? '';
+        if (str_starts_with($origin, $returnUrl.'?') || str_starts_with($origin, $returnUrl.'#')) {
+            $returnUrl = $origin;
+        }
+
+        return $this->renderPrintPreview($labels, $setting, $returnUrl, $data);
     }
 
     public function fromVerification(Request $request, PurchaseVerification $purchaseVerification, Code128Barcode $barcode)
@@ -161,10 +161,48 @@ class LabelCenterController extends Controller
             throw \Illuminate\Validation\ValidationException::withMessages(['labels' => 'La recepción no contiene productos marcados para imprimir etiqueta.']);
         }
         $setting = BranchLabelSetting::firstOrCreate(['company_id' => session('active_company_id'), 'branch_id' => $branchId], ['print_destinations' => ['administrator']]);
-        $labels = $items->flatMap(function ($item) use ($barcode) {
-            $code = $item->product->barcode ?: $item->product->barcodes->first()?->barcode;
-            return collect(range(1, max(1, (int) floor((float) $item->received_quantity))))->map(fn () => ['product' => $item->product, 'barcode' => $code, 'barcode_svg' => $barcode->svg($code)]);
-        });
-        return view('labels.preview', ['labels' => $labels, 'template' => $setting->default_template, 'size' => $setting->default_size, 'printMode' => 'a4', 'setting' => $setting]);
+        $labels = $items->flatMap(fn ($item) => $this->productLabels(
+            $item->product,
+            max(1, (int) floor((float) $item->received_quantity)),
+            $barcode,
+        ));
+        return $this->renderPrintPreview($labels, $setting, route('purchase-verifications.show', $purchaseVerification, false));
+    }
+
+    private function renderPrintPreview(Collection $labels, BranchLabelSetting $setting, string $returnUrl, array $options = []): View
+    {
+        $mode = $options['print_mode'] ?? $setting->default_print_mode ?? 'a4';
+        $size = $options['size'] ?? $setting->default_size ?? BranchLabelSetting::DEFAULT_SIZE;
+        $isThermal = $mode === 'thermal';
+
+        if ($isThermal && ($options['use_custom_size'] ?? $setting->use_custom_size)) {
+            $width = $options['custom_width'] ?? $setting->custom_width ?? BranchLabelSetting::DEFAULT_WIDTH;
+            $height = $options['custom_height'] ?? $setting->custom_height ?? BranchLabelSetting::DEFAULT_HEIGHT;
+            $size = "{$width}x{$height}";
+        }
+
+        [$width, $height] = array_map('intval', explode('x', $size));
+
+        return view('labels.preview', [
+            'labels' => $labels,
+            'template' => $options['template'] ?? $setting->default_template,
+            'setting' => $setting,
+            'returnUrl' => $returnUrl,
+            'layout' => [
+                'isThermal' => $isThermal,
+                'width' => $width,
+                'height' => $height,
+                'pageSize' => $isThermal ? "{$width}mm {$height}mm" : 'A4',
+                'pageMargin' => $isThermal ? '0' : '5mm',
+                'offset' => '0mm 0mm',
+            ],
+        ]);
+    }
+
+    private function productLabels(Product $product, int $quantity, Code128Barcode $barcode): array
+    {
+        $code = $product->barcode ?: $product->barcodes->first()?->barcode;
+
+        return array_fill(0, $quantity, ['product' => $product, 'barcode' => $code, 'barcode_svg' => $barcode->svg($code)]);
     }
 }

@@ -82,18 +82,43 @@ class LabelCenterTest extends TestCase
         [$company, $branch] = $this->context();
         $user = $this->user($company, $branch, ['productos.etiquetas.imprimir']);
         $first = $this->product($company, ['name' => 'Uno', 'barcode' => '744100000001']);
-        $second = $this->product($company, ['name' => 'Dos', 'barcode' => null]);
+        $longName = 'Producto Dos con un nombre largo para una etiqueta de inventario';
+        $second = $this->product($company, ['name' => $longName, 'barcode' => null]);
         ProductBarcode::create(['product_id' => $second->id, 'barcode' => 'ALT-002', 'barcode_type' => 'CODE128', 'is_active' => true]);
 
         $response = $this->asContext($user, $company, $branch)->post(route('labels.preview'), [
             'products' => [$first->id, $second->id], 'quantities' => [$first->id => 2, $second->id => 1],
             'template' => 'name_price_barcode', 'size' => '50x30',
         ]);
-        $response->assertOk()->assertSee('3 etiquetas')->assertSee('744100000001')->assertSee('ALT-002')->assertSee('<svg class="label-barcode"', false);
+        $response->assertOk()->assertSee('3 etiquetas')->assertSee($longName)->assertSee('744100000001')->assertSee('ALT-002')
+            ->assertSee('<svg class="label-barcode"', false)->assertSee('@page { size: A4; margin: 5mm }');
+        $this->assertSame(3, substr_count($response->getContent(), '<article class="label '));
 
         $this->asContext($user, $company, $branch)->post(route('labels.preview'), [
             'products' => [$first->id], 'quantities' => [$first->id => 501], 'template' => 'sku', 'size' => '32x19',
         ])->assertSessionHasErrors('quantities.'.$first->id);
+    }
+
+    public function test_preview_returns_to_the_label_search_and_rejects_external_return_urls(): void
+    {
+        [$company, $branch] = $this->context();
+        $user = $this->user($company, $branch, ['productos.etiquetas.imprimir']);
+        $product = $this->product($company);
+        $index = route('labels.index', [], false);
+        $origin = $index.'?search=Mono&page=2#label-batch%3A1%3A1%3A1=preserved';
+        $payload = [
+            'products' => [$product->id], 'quantities' => [$product->id => 3],
+            'template' => 'name_price', 'size' => '42x30', 'print_mode' => 'thermal',
+        ];
+
+        $this->asContext($user, $company, $branch)
+            ->post(route('labels.preview'), $payload + ['return_to' => $origin])
+            ->assertOk()->assertSee('href="'.e($origin).'">Regresar</a>', false);
+
+        $this->asContext($user, $company, $branch)
+            ->post(route('labels.preview'), $payload + ['return_to' => 'https://example.test'.$index])
+            ->assertOk()->assertSee('href="'.$index.'">Regresar</a>', false)
+            ->assertDontSee('https://example.test');
     }
 
     public function test_a4_mode_renders_grid_layout(): void
@@ -141,15 +166,19 @@ class LabelCenterTest extends TestCase
     {
         [$company, $branch] = $this->context();
         $user = $this->user($company, $branch, ['productos.etiquetas.imprimir']);
-        $a = $this->product($company, ['name' => 'Producto A', 'barcode' => '744100000001']);
+        $longName = 'Producto A con una descripción extensa para comprobar el ajuste de la etiqueta';
+        $a = $this->product($company, ['name' => $longName, 'barcode' => '744100000001']);
         $b = $this->product($company, ['name' => 'Producto B', 'barcode' => '744100000002']);
 
         $response = $this->asContext($user, $company, $branch)->post(route('labels.preview'), [
             'products' => [$a->id, $b->id],
             'quantities' => [$a->id => 3, $b->id => 2],
-            'template' => 'name_price', 'size' => '40x25', 'print_mode' => 'thermal',
+            'template' => 'name_price_barcode', 'size' => '42x30', 'print_mode' => 'thermal',
         ]);
-        $response->assertOk()->assertSee('5 etiquetas')->assertSee('Producto A')->assertSee('Producto B');
+        $response->assertOk()->assertSee('5 etiquetas')->assertSee($longName)->assertSee('Producto B')
+            ->assertSee('744100000001')->assertSee('744100000002')->assertSee('@page { size: 42mm 30mm; margin: 0 }');
+        $this->assertSame(3, substr_count($response->getContent(), '<span>'.$longName.'</span>'));
+        $this->assertSame(2, substr_count($response->getContent(), '<span>Producto B</span>'));
     }
 
     public function test_thermal_does_not_affect_inventory_or_products(): void
@@ -206,7 +235,7 @@ class LabelCenterTest extends TestCase
         $this->assertStringContainsString('value="30"', $html, 'Settings form: custom_height not 30');
 
         $this->assertStringContainsString('value="thermal" selected', $html, 'Batch form: thermal option not selected');
-        $this->assertStringContainsString('id="useCustomSize" value="1" checked', $html, 'Batch form: custom size checkbox not checked');
+        $this->assertStringContainsString('value="1" class="h-5 w-5 rounded border-slate-300 text-amber-500" checked', $html, 'Batch form: custom size checkbox not checked');
         $this->assertStringContainsString('value="42"', $html, 'Batch form: custom_width not 42');
         $this->assertStringContainsString('value="30"', $html, 'Batch form: custom_height not 30');
     }
@@ -415,7 +444,9 @@ class LabelCenterTest extends TestCase
         $response = $this->actingAs($admin)->withSession(['active_company_id' => $company->id, 'active_branch_id' => null])
             ->get(route('labels.index'));
 
-        $response->assertStatus(302)->assertRedirect(route('labels.index'));
+        $response->assertOk()
+            ->assertViewIs('labels.select-branch')
+            ->assertSee('Seleccione una sucursal');
         $this->assertDatabaseCount('branch_label_settings', 0);
     }
 
@@ -472,7 +503,7 @@ class LabelCenterTest extends TestCase
             'custom_height' => 30,
         ])->assertRedirect();
 
-        $this->asContext($admin, $company, $otherBranch)->put(route('labels.settings.update'), [
+        $this->asContext($admin, $company, $branch)->put(route('labels.settings.update'), [
             'print_destinations' => ['administrator'],
             'default_template' => 'name_price_barcode',
             'default_size' => '50x30',
