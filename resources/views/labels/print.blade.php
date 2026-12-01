@@ -73,4 +73,21 @@ body{margin:0;background:#e2e8f0;font-family:Arial,sans-serif;color:#0f172a}
     });
 })();
 </script>
+<script>
+(() => {
+    const link = document.querySelector('.return-link');
+    if (!link) return;
+    link.addEventListener('click', event => {
+        event.preventDefault();
+        try {
+            Object.keys(sessionStorage)
+                .filter(key => key.startsWith('label-batch:'))
+                .forEach(key => sessionStorage.removeItem(key));
+        } catch (error) {}
+        const url = new URL(link.href, window.location.href);
+        url.hash = '';
+        window.location.assign(url);
+    });
+})();
+</script>
 </body></html>
